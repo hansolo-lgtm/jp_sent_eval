@@ -1,0 +1,1367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Japanese Sentence Naturalness &amp; Translation Evaluation</title>
+  <style>
+    /* ==========================================================================
+       DESIGN NOTES & VERSION LOG
+       ==========================================================================
+       v1.0 (2026-11-26):
+       - Self-contained single-file blind evaluation app (40 items, 20 paired words).
+       - Completely stripped of source labels for true blinding.
+       - Non-adjacent shuffle algorithm ensures two sentences for the same target word
+         never appear back-to-back, while preserving session order in localStorage.
+       - Full keyboard navigation (1-5 for Naturalness, then 1-5 for Accuracy, Enter
+         for Next) plus mouse/touch star controls.
+       - Automatic light/dark mode via prefers-color-scheme with manual toggle.
+       - Robust clipboard export with selectable textarea fallback for file:// protocol.
+       ========================================================================== */
+
+    :root {
+      --bg: #f6f7f9;
+      --card: #ffffff;
+      --text: #181a1f;
+      --muted: #5e6673;
+      --border: #dfe3ea;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --accent-soft: #eff6ff;
+      --star-active: #f59e0b;
+      --star-inactive: #d1d5db;
+      --success: #16a34a;
+      --danger: #dc2626;
+      --shadow: 0 4px 20px rgba(0, 0, 0, 0.06);
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --font-jp: "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic", "Meiryo", "Noto Sans JP", sans-serif;
+    }
+
+    [data-theme="dark"] {
+      --bg: #0f1115;
+      --card: #181b21;
+      --text: #f1f3f5;
+      --muted: #9aa2b1;
+      --border: #2b303b;
+      --accent: #3b82f6;
+      --accent-hover: #60a5fa;
+      --accent-soft: #1e293b;
+      --star-active: #fbbf24;
+      --star-inactive: #374151;
+      --success: #22c55e;
+      --danger: #ef4444;
+      --shadow: 0 4px 24px rgba(0, 0, 0, 0.35);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      line-height: 1.55;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 720px;
+      padding: 20px 16px 48px;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+    }
+
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 18px;
+      gap: 12px;
+    }
+
+    .brand {
+      font-weight: 700;
+      font-size: 0.95rem;
+      color: var(--muted);
+      letter-spacing: 0.01em;
+    }
+
+    .header-controls {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .icon-btn {
+      background: var(--card);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 0.82rem;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+
+    .icon-btn:hover {
+      border-color: var(--accent);
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px 24px;
+      box-shadow: var(--shadow);
+    }
+
+    @media (max-width: 520px) {
+      .card {
+        padding: 22px 16px;
+      }
+    }
+
+    h1 {
+      font-size: 1.45rem;
+      margin: 0 0 12px;
+      line-height: 1.3;
+    }
+
+    p {
+      margin: 0 0 14px;
+      color: var(--text);
+    }
+
+    .muted {
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+
+    .jp-sub {
+      font-family: var(--font-jp);
+      color: var(--muted);
+      font-size: 0.88rem;
+      display: block;
+      margin-top: 2px;
+    }
+
+    .scale-guide {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+      margin: 16px 0;
+      font-size: 0.92rem;
+    }
+
+    .scale-guide ul {
+      margin: 8px 0 0;
+      padding-left: 20px;
+    }
+
+    .scale-guide li {
+      margin-bottom: 6px;
+    }
+
+    /* Progress bar */
+    .progress-wrap {
+      margin-bottom: 18px;
+    }
+
+    .progress-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin-bottom: 6px;
+      font-weight: 600;
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 8px;
+      background: var(--border);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      background: var(--accent);
+      width: 0%;
+      transition: width 0.25s ease;
+    }
+
+    /* Sentence display */
+    .target-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 4px 12px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      margin-bottom: 14px;
+      font-family: var(--font-jp);
+    }
+
+    .sentence-box {
+      padding: 18px 0 22px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 22px;
+    }
+
+    .jp-sentence {
+      font-family: var(--font-jp);
+      font-size: 1.65rem;
+      font-weight: 600;
+      line-height: 1.65;
+      margin: 0 0 12px;
+      word-break: break-word;
+    }
+
+    @media (max-width: 520px) {
+      .jp-sentence {
+        font-size: 1.4rem;
+      }
+    }
+
+    .en-sentence {
+      font-size: 1.1rem;
+      color: var(--muted);
+      margin: 0;
+      line-height: 1.5;
+    }
+
+    /* Rating rows */
+    .rating-block {
+      margin-bottom: 22px;
+      padding: 14px 16px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--bg);
+      transition: border-color 0.15s;
+    }
+
+    .rating-block.active-focus {
+      border-color: var(--accent);
+    }
+
+    .rating-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+
+    .rating-title {
+      font-weight: 700;
+      font-size: 1rem;
+    }
+
+    .rating-title span {
+      font-family: var(--font-jp);
+      font-weight: 500;
+      color: var(--muted);
+      font-size: 0.92rem;
+      margin-left: 6px;
+    }
+
+    .rating-hint {
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+
+    .stars-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+
+    .star-btn {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 12px;
+      cursor: pointer;
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      min-width: 54px;
+      transition: transform 0.1s, border-color 0.15s, background 0.15s;
+      color: var(--text);
+    }
+
+    .star-btn:hover {
+      border-color: var(--star-active);
+      transform: translateY(-1px);
+    }
+
+    .star-btn.selected {
+      border-color: var(--star-active);
+      background: var(--accent-soft);
+    }
+
+    .star-icon {
+      font-size: 1.45rem;
+      line-height: 1;
+      color: var(--star-inactive);
+      transition: color 0.12s;
+    }
+
+    .star-btn.filled .star-icon {
+      color: var(--star-active);
+    }
+
+    .star-num {
+      font-size: 0.75rem;
+      font-weight: 700;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+
+    .star-anchor-label {
+      font-size: 0.83rem;
+      color: var(--muted);
+      margin-top: 8px;
+      min-height: 1.25em;
+      font-family: var(--font-jp), var(--font-sans);
+    }
+
+    /* Notes */
+    .note-group {
+      margin-bottom: 22px;
+    }
+
+    .note-label {
+      display: block;
+      font-size: 0.88rem;
+      font-weight: 600;
+      margin-bottom: 6px;
+      color: var(--muted);
+    }
+
+    textarea {
+      width: 100%;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-family: var(--font-jp), var(--font-sans);
+      font-size: 0.95rem;
+      resize: vertical;
+    }
+
+    textarea:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+
+    /* Buttons */
+    .btn-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-top: 8px;
+    }
+
+    .btn {
+      border: none;
+      border-radius: 10px;
+      padding: 12px 20px;
+      font-size: 0.98rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s, opacity 0.15s;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: #ffffff;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+    }
+
+    .btn-primary:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .btn-secondary {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+
+    .btn-secondary:hover:not(:disabled) {
+      border-color: var(--accent);
+    }
+
+    .btn-secondary:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+
+    .kbd-hint {
+      margin-top: 14px;
+      font-size: 0.78rem;
+      color: var(--muted);
+      text-align: center;
+    }
+
+    kbd {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 1px 5px;
+      font-size: 0.75rem;
+      font-family: monospace;
+    }
+
+    /* Output box */
+    .output-box {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.84rem;
+      line-height: 1.45;
+      min-height: 220px;
+      margin-top: 12px;
+      white-space: pre;
+    }
+
+    .copy-status {
+      font-size: 0.88rem;
+      font-weight: 600;
+      color: var(--success);
+      margin-left: 10px;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    .error-banner {
+      background: #fef2f2;
+      color: #991b1b;
+      border: 1px solid #fecaca;
+      padding: 12px 16px;
+      border-radius: 10px;
+      margin-bottom: 16px;
+      font-size: 0.9rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">Japanese Sentence Evaluation <span class="muted">/ 例文評価</span></div>
+      <div class="header-controls">
+        <button type="button" id="toggleWordBtn" class="icon-btn" title="Show or hide target vocabulary word">Target Word: ON</button>
+        <button type="button" id="toggleThemeBtn" class="icon-btn" title="Switch light/dark theme">Theme</button>
+      </div>
+    </header>
+
+    <div id="selfTestBanner" class="error-banner hidden"></div>
+
+    <!-- SCREEN 1: INTRO -->
+    <section id="introScreen" class="card">
+      <h1>Japanese Sentence Naturalness &amp; Accuracy Check</h1>
+      <p class="jp-sub" style="margin-bottom: 16px;">日本語例文の自然さと英訳の正確さの評価テスト（全40問）</p>
+
+      <p>
+        Thank you for helping evaluate <strong>40 Japanese example sentences</strong> for a vocabulary learning deck.
+        The sentences come from mixed sources—there is nothing to guess, just rate each sentence honestly based on your intuition as a native speaker.
+      </p>
+      <p class="jp-sub" style="margin-bottom: 16px;">
+        単語学習用の例文40文を評価していただきます。複数のソースが混ざっていますが、出典を当てる必要はありません。ネイティブスピーカーとしての感覚で率直に評価してください。
+      </p>
+
+      <div class="scale-guide">
+        <strong>1. Naturalness / 自然さ (1–5 stars)</strong>
+        <ul>
+          <li><strong>1 ★</strong> — Unnatural, broken, or grammatically wrong <span class="muted">（不自然・文法的におかしい）</span></li>
+          <li><strong>3 ★</strong> — Understandable, but stiff, textbook-ish, or slightly odd <span class="muted">（意味は通じるが硬い・少し違和感がある）</span></li>
+          <li><strong>5 ★</strong> — Completely natural Japanese that a native speaker would say <span class="muted">（完全に自然な日本語）</span></li>
+        </ul>
+
+        <div style="margin-top: 12px;"><strong>2. Translation Accuracy / 翻訳の正確さ (1–5 stars)</strong></div>
+        <ul>
+          <li><strong>1 ★</strong> — Mistranslation or wrong meaning <span class="muted">（誤訳・意味が違う）</span></li>
+          <li><strong>3 ★</strong> — Mostly right, but misses nuance, register, or tone <span class="muted">（概ね合っているがニュアンスやトーンがずれている）</span></li>
+          <li><strong>5 ★</strong> — Accurately captures both meaning and tone <span class="muted">（意味もニュアンスも正確）</span></li>
+        </ul>
+      </div>
+
+      <p class="muted">
+        Your progress is saved automatically in this browser. At the end, click <strong>Copy results</strong> and paste the text back in a message.
+        <span class="jp-sub">進捗はブラウザに自動保存されます。最後に「Copy results」を押して結果をメッセージで返信してください。</span>
+      </p>
+
+      <div class="btn-row" style="margin-top: 20px;">
+        <button type="button" id="resetProgressBtn" class="btn btn-secondary hidden">Reset Saved Progress</button>
+        <button type="button" id="startBtn" class="btn btn-primary" style="margin-left: auto;">Start Evaluation (40 sentences)</button>
+      </div>
+    </section>
+
+    <!-- SCREEN 2: EVALUATION -->
+    <section id="evalScreen" class="card hidden">
+      <div class="progress-wrap">
+        <div class="progress-meta">
+          <span id="progressText">1 / 40</span>
+          <span id="completedText">0 rated</span>
+        </div>
+        <div class="progress-track">
+          <div id="progressFill" class="progress-fill"></div>
+        </div>
+      </div>
+
+      <div id="targetWordWrap">
+        <div class="target-pill">
+          <span>Target word / 対象単語:</span>
+          <strong id="targetWordText"></strong>
+        </div>
+      </div>
+
+      <div class="sentence-box">
+        <p id="jpText" class="jp-sentence"></p>
+        <p id="enText" class="en-sentence"></p>
+      </div>
+
+      <!-- Rating 1: Naturalness -->
+      <div id="natBlock" class="rating-block active-focus">
+        <div class="rating-header">
+          <div class="rating-title">1. Naturalness <span>自然さ</span></div>
+          <div class="rating-hint">How natural does the Japanese sound?</div>
+        </div>
+        <div class="stars-row" id="natStars" role="radiogroup" aria-label="Naturalness rating"></div>
+        <div id="natAnchor" class="star-anchor-label">Select 1–5 stars</div>
+      </div>
+
+      <!-- Rating 2: Accuracy -->
+      <div id="accBlock" class="rating-block">
+        <div class="rating-header">
+          <div class="rating-title">2. Translation Accuracy <span>翻訳の正確さ</span></div>
+          <div class="rating-hint">Does the English match the meaning &amp; tone?</div>
+        </div>
+        <div class="stars-row" id="accStars" role="radiogroup" aria-label="Translation accuracy rating"></div>
+        <div id="accAnchor" class="star-anchor-label">Select 1–5 stars</div>
+      </div>
+
+      <!-- Optional Note -->
+      <div class="note-group">
+        <label for="noteInput" class="note-label">
+          Optional note / メモ（任意）— e.g. "a native would say ..." / 「ネイティブなら〜と言う」
+        </label>
+        <textarea id="noteInput" rows="2" placeholder="Optional rewrite or comment..."></textarea>
+      </div>
+
+      <div class="btn-row">
+        <button type="button" id="prevBtn" class="btn btn-secondary">← Back</button>
+        <button type="button" id="nextBtn" class="btn btn-primary" disabled>Next →</button>
+      </div>
+
+      <div class="kbd-hint">
+        Keyboard shortcuts: <kbd>1</kbd>–<kbd>5</kbd> rates Naturalness, then <kbd>1</kbd>–<kbd>5</kbd> rates Accuracy, <kbd>Enter</kbd> advances.
+      </div>
+    </section>
+
+    <!-- SCREEN 3: RESULTS -->
+    <section id="endScreen" class="card hidden">
+      <h1>Thank you! / お疲れ様でした！</h1>
+      <p>
+        All 40 sentences have been rated. Add any overall comments below if you'd like, then click <strong>Copy results</strong> and paste the text in a message to send back.
+        <span class="jp-sub">全40文の評価が完了しました。全体的なコメントがあれば入力し、「Copy results」を押して結果をメッセージで送ってください。</span>
+      </p>
+
+      <div class="note-group" style="margin-top: 16px;">
+        <label for="overallCommentInput" class="note-label">
+          Overall comments (optional) / 全体的な感想（任意）
+        </label>
+        <textarea id="overallCommentInput" rows="2" placeholder="Any general impressions about the sentences or translations..."></textarea>
+      </div>
+
+      <div class="btn-row" style="justify-content: flex-start; flex-wrap: wrap;">
+        <button type="button" id="backToReviewBtn" class="btn btn-secondary">← Review Answers</button>
+        <button type="button" id="copyBtn" class="btn btn-primary">Copy results</button>
+        <span id="copyStatus" class="copy-status"></span>
+      </div>
+
+      <textarea id="resultsOutput" class="output-box" readonly aria-label="Formatted results"></textarea>
+    </section>
+  </div>
+
+  <script>
+    /* ==========================================================================
+       HARD-CODED SENTENCE DATA BLOCK (BLINDED — NO SOURCE LABELS)
+       ========================================================================== */
+    const SENTENCE_DATA = [
+      {
+        "id": "01",
+        "word": "傲慢",
+        "jp": "彼の態度にはごう慢なところがある。",
+        "en": "His manner partakes of insolence."
+      },
+      {
+        "id": "02",
+        "word": "隠れる",
+        "jp": "子どもは箱の中に隠れていた。",
+        "en": "The child was hiding in the box."
+      },
+      {
+        "id": "03",
+        "word": "給料",
+        "jp": "給料日は毎月25日です。",
+        "en": "Payday is the 25th of every month."
+      },
+      {
+        "id": "04",
+        "word": "農業",
+        "jp": "農業の将来は明るくはない。",
+        "en": "The future of agriculture is not bright."
+      },
+      {
+        "id": "05",
+        "word": "自動",
+        "jp": "ドアは自動で閉まります。",
+        "en": "The door closes automatically."
+      },
+      {
+        "id": "06",
+        "word": "手動",
+        "jp": "このドアは手動で開ける必要があります。",
+        "en": "This door needs to be opened manually."
+      },
+      {
+        "id": "07",
+        "word": "予想通り",
+        "jp": "試合は予想通りの結果になった。",
+        "en": "The match turned out just as expected."
+      },
+      {
+        "id": "08",
+        "word": "皮",
+        "jp": "りんごの皮をむいて食べた。",
+        "en": "I peeled the apple and ate it."
+      },
+      {
+        "id": "09",
+        "word": "臆病",
+        "jp": "彼がああ臆病だとは思わなかった。",
+        "en": "I did not think he was so timid."
+      },
+      {
+        "id": "10",
+        "word": "軽率",
+        "jp": "彼は軽率にも自分の約束を破った。",
+        "en": "He was so careless as to break his promise."
+      },
+      {
+        "id": "11",
+        "word": "輸出",
+        "jp": "オーストラリアは多くの羊毛を輸出している。",
+        "en": "Australia exports a lot of wool."
+      },
+      {
+        "id": "12",
+        "word": "自販機",
+        "jp": "駅の自販機で冷たいお茶を買った。",
+        "en": "I bought cold tea from the vending machine at the station."
+      },
+      {
+        "id": "13",
+        "word": "臆病",
+        "jp": "私は臆病なので、ホラー映画が見られません。",
+        "en": "I'm a coward, so I can't watch horror movies."
+      },
+      {
+        "id": "14",
+        "word": "隠れる",
+        "jp": "猫がベッドの下に隠れている。",
+        "en": "The cat is hiding under the bed."
+      },
+      {
+        "id": "15",
+        "word": "書道",
+        "jp": "子供の頃から書道を習っています。",
+        "en": "I have been learning calligraphy since I was a child."
+      },
+      {
+        "id": "16",
+        "word": "手動",
+        "jp": "トムは手動のタイプライターを持っている。",
+        "en": "Tom has a manual typewriter."
+      },
+      {
+        "id": "17",
+        "word": "自動",
+        "jp": "ホテルには自動ドアがあった。",
+        "en": "The hotel had automatic doors."
+      },
+      {
+        "id": "18",
+        "word": "工場",
+        "jp": "父は自動車の工場で働いています。",
+        "en": "My father works at a car factory."
+      },
+      {
+        "id": "19",
+        "word": "従兄弟",
+        "jp": "週末にいとこと映画を見に行きます。",
+        "en": "I am going to see a movie with my cousin this weekend."
+      },
+      {
+        "id": "20",
+        "word": "隠す",
+        "jp": "彼女はその手紙を本の中に隠した。",
+        "en": "She hid the letter in a book."
+      },
+      {
+        "id": "21",
+        "word": "軽率",
+        "jp": "そんなことを言うのは軽率だった。",
+        "en": "It was careless of me to say such a thing."
+      },
+      {
+        "id": "22",
+        "word": "正直",
+        "jp": "彼はとても正直な人だから信頼できる。",
+        "en": "He is a very honest person, so I can trust him."
+      },
+      {
+        "id": "23",
+        "word": "書道",
+        "jp": "兄は、書道が得意です。",
+        "en": "My older brother is good at calligraphy."
+      },
+      {
+        "id": "24",
+        "word": "正直",
+        "jp": "その事実は彼の正直さを証明している。",
+        "en": "The fact proves his honesty."
+      },
+      {
+        "id": "25",
+        "word": "皮",
+        "jp": "彼女はじゃがいもの皮をむいている。",
+        "en": "She is peeling potatoes."
+      },
+      {
+        "id": "26",
+        "word": "理解",
+        "jp": "彼の気持ちはよく理解できます。",
+        "en": "I can understand his feelings well."
+      },
+      {
+        "id": "27",
+        "word": "工場",
+        "jp": "この工場で石けんが作られている。",
+        "en": "Soap is made in this factory."
+      },
+      {
+        "id": "28",
+        "word": "恋愛",
+        "jp": "今は仕事が忙しくて、恋愛する暇がない。",
+        "en": "I'm so busy with work right now that I don't have time for romance."
+      },
+      {
+        "id": "29",
+        "word": "隠す",
+        "jp": "彼は本当の気持ちを隠している。",
+        "en": "He is hiding his true feelings."
+      },
+      {
+        "id": "30",
+        "word": "輸入",
+        "jp": "日本は外国から原油を輸入している。",
+        "en": "Japan imports crude oil from foreign countries."
+      },
+      {
+        "id": "31",
+        "word": "輸入",
+        "jp": "日本は多くの食料を海外から輸入している。",
+        "en": "Japan imports a lot of food from abroad."
+      },
+      {
+        "id": "32",
+        "word": "給料",
+        "jp": "彼はまだ今月の給料をもらっていない。",
+        "en": "He hasn't received his salary for this month yet."
+      },
+      {
+        "id": "33",
+        "word": "輸出",
+        "jp": "日本は世界中に車を輸出している。",
+        "en": "Japan exports cars all over the world."
+      },
+      {
+        "id": "34",
+        "word": "恋愛",
+        "jp": "時は友情を深めるが、恋愛を弱める。",
+        "en": "Time, which strengthens friendship, weakens love."
+      },
+      {
+        "id": "35",
+        "word": "傲慢",
+        "jp": "彼の傲慢な態度にはうんざりだ。",
+        "en": "I am fed up with his arrogant attitude."
+      },
+      {
+        "id": "36",
+        "word": "農業",
+        "jp": "祖父は田舎で農業をしています。",
+        "en": "My grandfather does farming in the countryside."
+      },
+      {
+        "id": "37",
+        "word": "自販機",
+        "jp": "私はかっとなって、その自販機をけとばした。",
+        "en": "I lost my temper and kicked the vending machine."
+      },
+      {
+        "id": "38",
+        "word": "従兄弟",
+        "jp": "いとこが私を訪ねてきた。",
+        "en": "My cousin came to see me."
+      },
+      {
+        "id": "39",
+        "word": "理解",
+        "jp": "私は彼の言葉を理解した。",
+        "en": "I understood his words."
+      },
+      {
+        "id": "40",
+        "word": "予想通り",
+        "jp": "予想通り雨になった。",
+        "en": "As we expected, it rained."
+      }
+    ];
+
+    /* ==========================================================================
+       CONSTANTS & SCALE LABELS
+       ========================================================================== */
+    const STORAGE_KEY = "jp_naturalness_test_v1_state";
+    const CONFIG = {
+      showTargetWordDefault: true
+    };
+
+    const NAT_LABELS = {
+      1: "1 — Wrong or very unnatural (不自然・文法的におかしい)",
+      2: "2 — Unnatural / awkward phrasing (かなり不自然)",
+      3: "3 — Understandable, but stiff or odd (意味は通じるが硬い・少し違和感)",
+      4: "4 — Natural, minor nuance could be smoother (自然だが少し改善の余地あり)",
+      5: "5 — Completely natural Japanese (完全に自然な日本語)"
+    };
+
+    const ACC_LABELS = {
+      1: "1 — Wrong meaning / mistranslation (誤訳・意味が違う)",
+      2: "2 — Significant meaning or nuance error (意味やニュアンスに大きなずれ)",
+      3: "3 — Understandable, but tone or nuance is off (概ね合っているがトーンがずれている)",
+      4: "4 — Accurate with only tiny nuance differences (ほぼ正確)",
+      5: "5 — Completely accurate in meaning and tone (意味もニュアンスも完全に正確)"
+    };
+
+    /* ==========================================================================
+       PURE LOGIC FUNCTIONS
+       ========================================================================== */
+    function runSelfTest(items) {
+      const errors = [];
+      if (!Array.isArray(items) || items.length !== 40) {
+        errors.push(`Expected 40 items, found ${Array.isArray(items) ? items.length : 0}.`);
+      }
+      const ids = new Set();
+      const wordCounts = {};
+      items.forEach((item, idx) => {
+        if (!item.id || !item.word || !item.jp || !item.en) {
+          errors.push(`Item at index ${idx} has missing fields.`);
+        }
+        if (ids.has(item.id)) {
+          errors.push(`Duplicate ID found: ${item.id}`);
+        }
+        ids.add(item.id);
+        wordCounts[item.word] = (wordCounts[item.word] || 0) + 1;
+      });
+      Object.entries(wordCounts).forEach(([word, count]) => {
+        if (count !== 2) {
+          errors.push(`Word "${word}" appears ${count} times (expected 2).`);
+        }
+      });
+      return errors;
+    }
+
+    function shuffleNonAdjacent(items, rng = Math.random) {
+      const maxAttempts = 500;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const pool = items.slice();
+        for (let i = pool.length - 1; i > 0; i--) {
+          const j = Math.floor(rng() * (i + 1));
+          [pool[i], pool[j]] = [pool[j], pool[i]];
+        }
+
+        let valid = true;
+        for (let i = 1; i < pool.length; i++) {
+          if (pool[i].word === pool[i - 1].word) {
+            let swapped = false;
+            for (let k = i + 1; k < pool.length; k++) {
+              if (
+                pool[k].word !== pool[i - 1].word &&
+                (k + 1 >= pool.length || pool[k + 1].word !== pool[i].word) &&
+                pool[k - 1].word !== pool[i].word
+              ) {
+                [pool[i], pool[k]] = [pool[k], pool[i]];
+                swapped = true;
+                break;
+              }
+            }
+            if (!swapped) {
+              valid = false;
+              break;
+            }
+          }
+        }
+
+        if (valid) {
+          let ok = true;
+          for (let i = 1; i < pool.length; i++) {
+            if (pool[i].word === pool[i - 1].word) {
+              ok = false;
+              break;
+            }
+          }
+          if (ok) return pool;
+        }
+      }
+      throw new Error("Could not generate a valid non-adjacent shuffle.");
+    }
+
+    function formatCsvField(val) {
+      if (!val) return "";
+      const cleaned = String(val).replace(/\r?\n/g, " ").trim();
+      if (!cleaned) return "";
+      if (cleaned.includes(",") || cleaned.includes('"')) {
+        return '"' + cleaned.replace(/"/g, '""') + '"';
+      }
+      return cleaned;
+    }
+
+    function buildResultsText(orderedIds, responses, overallComment, dateStr) {
+      const today = dateStr || new Date().toISOString().slice(0, 10);
+      const lines = [
+        `NATURALNESS-TEST v1 | ${orderedIds.length} items | ${today}`,
+        "id,natural,accuracy,note"
+      ];
+
+      const sortedIds = orderedIds.slice().sort((a, b) => a.localeCompare(b));
+      for (const id of sortedIds) {
+        const r = responses[id] || {};
+        const nat = r.natural || "";
+        const acc = r.accuracy || "";
+        const note = formatCsvField(r.note || "");
+        lines.push(`${id},${nat},${acc},${note}`);
+      }
+
+      const commentClean = (overallComment || "").trim();
+      if (commentClean) {
+        lines.push("");
+        lines.push(`OVERALL_COMMENT: ${commentClean.replace(/\r?\n/g, " ")}`);
+      }
+
+      return lines.join("\n");
+    }
+
+    /* ==========================================================================
+       APPLICATION STATE & UI CONTROLLER
+       ========================================================================== */
+    let state = {
+      order: [],
+      currentIndex: 0,
+      responses: {},
+      overallComment: "",
+      showTargetWord: CONFIG.showTargetWordDefault,
+      completed: false
+    };
+
+    const itemMap = Object.fromEntries(SENTENCE_DATA.map(item => [item.id, item]));
+
+    function saveState() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      } catch (e) {}
+    }
+
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return false;
+        const parsed = JSON.parse(raw);
+        if (
+          parsed &&
+          Array.isArray(parsed.order) &&
+          parsed.order.length === SENTENCE_DATA.length &&
+          parsed.order.every(id => Boolean(itemMap[id]))
+        ) {
+          state = {
+            order: parsed.order,
+            currentIndex: Math.min(Math.max(0, parsed.currentIndex || 0), SENTENCE_DATA.length - 1),
+            responses: parsed.responses || {},
+            overallComment: parsed.overallComment || "",
+            showTargetWord: typeof parsed.showTargetWord === "boolean" ? parsed.showTargetWord : CONFIG.showTargetWordDefault,
+            completed: Boolean(parsed.completed)
+          };
+          return true;
+        }
+      } catch (e) {}
+      return false;
+    }
+
+    function initNewSession() {
+      const shuffled = shuffleNonAdjacent(SENTENCE_DATA);
+      state = {
+        order: shuffled.map(item => item.id),
+        currentIndex: 0,
+        responses: {},
+        overallComment: "",
+        showTargetWord: state.showTargetWord,
+        completed: false
+      };
+      saveState();
+    }
+
+    const introScreen = document.getElementById("introScreen");
+    const evalScreen = document.getElementById("evalScreen");
+    const endScreen = document.getElementById("endScreen");
+    const selfTestBanner = document.getElementById("selfTestBanner");
+
+    const toggleWordBtn = document.getElementById("toggleWordBtn");
+    const toggleThemeBtn = document.getElementById("toggleThemeBtn");
+    const startBtn = document.getElementById("startBtn");
+    const resetProgressBtn = document.getElementById("resetProgressBtn");
+
+    const progressText = document.getElementById("progressText");
+    const completedText = document.getElementById("completedText");
+    const progressFill = document.getElementById("progressFill");
+    const targetWordWrap = document.getElementById("targetWordWrap");
+    const targetWordText = document.getElementById("targetWordText");
+    const jpText = document.getElementById("jpText");
+    const enText = document.getElementById("enText");
+
+    const natBlock = document.getElementById("natBlock");
+    const accBlock = document.getElementById("accBlock");
+    const natStars = document.getElementById("natStars");
+    const accStars = document.getElementById("accStars");
+    const natAnchor = document.getElementById("natAnchor");
+    const accAnchor = document.getElementById("accAnchor");
+    const noteInput = document.getElementById("noteInput");
+    const prevBtn = document.getElementById("prevBtn");
+    const nextBtn = document.getElementById("nextBtn");
+
+    const overallCommentInput = document.getElementById("overallCommentInput");
+    const backToReviewBtn = document.getElementById("backToReviewBtn");
+    const copyBtn = document.getElementById("copyBtn");
+    const copyStatus = document.getElementById("copyStatus");
+    const resultsOutput = document.getElementById("resultsOutput");
+
+    function buildStarButtons(container, fieldName) {
+      container.innerHTML = "";
+      for (let val = 1; val <= 5; val++) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "star-btn";
+        btn.dataset.value = String(val);
+        btn.setAttribute("aria-label", `${val} stars`);
+        btn.innerHTML = `<span class="star-icon">★</span><span class="star-num">${val}</span>`;
+
+        btn.addEventListener("mouseenter", () => highlightStars(container, val));
+        btn.addEventListener("mouseleave", () => {
+          const currentId = state.order[state.currentIndex];
+          const savedVal = (state.responses[currentId] || {})[fieldName] || 0;
+          highlightStars(container, savedVal);
+        });
+        btn.addEventListener("click", () => setRating(fieldName, val));
+        container.appendChild(btn);
+      }
+    }
+
+    function highlightStars(container, activeVal) {
+      const buttons = container.querySelectorAll(".star-btn");
+      buttons.forEach(btn => {
+        const v = Number(btn.dataset.value);
+        btn.classList.toggle("filled", v <= activeVal);
+        btn.classList.toggle("selected", v === activeVal);
+      });
+    }
+
+    function setRating(fieldName, val) {
+      const id = state.order[state.currentIndex];
+      if (!state.responses[id]) {
+        state.responses[id] = { natural: null, accuracy: null, note: "" };
+      }
+      state.responses[id][fieldName] = val;
+      saveState();
+      renderCurrentItem();
+
+      if (fieldName === "natural") {
+        natBlock.classList.remove("active-focus");
+        accBlock.classList.add("active-focus");
+      }
+    }
+
+    function updateTargetWordVisibility() {
+      toggleWordBtn.textContent = `Target Word: ${state.showTargetWord ? "ON" : "OFF"}`;
+      targetWordWrap.classList.toggle("hidden", !state.showTargetWord);
+    }
+
+    function showScreen(screenName) {
+      introScreen.classList.toggle("hidden", screenName !== "intro");
+      evalScreen.classList.toggle("hidden", screenName !== "eval");
+      endScreen.classList.toggle("hidden", screenName !== "end");
+    }
+
+    function renderCurrentItem() {
+      const total = state.order.length;
+      const idx = state.currentIndex;
+      const id = state.order[idx];
+      const item = itemMap[id];
+      const resp = state.responses[id] || { natural: null, accuracy: null, note: "" };
+
+      const ratedCount = Object.values(state.responses).filter(
+        r => r && r.natural >= 1 && r.accuracy >= 1
+      ).length;
+
+      progressText.textContent = `${idx + 1} / ${total}`;
+      completedText.textContent = `${ratedCount} of ${total} rated`;
+      progressFill.style.width = `${((idx + 1) / total) * 100}%`;
+
+      targetWordText.textContent = item.word;
+      jpText.textContent = item.jp;
+      enText.textContent = item.en;
+
+      highlightStars(natStars, resp.natural || 0);
+      highlightStars(accStars, resp.accuracy || 0);
+
+      natAnchor.textContent = resp.natural
+        ? NAT_LABELS[resp.natural]
+        : "Select 1–5 stars (1 = unnatural, 3 = stiff, 5 = completely natural)";
+      accAnchor.textContent = resp.accuracy
+        ? ACC_LABELS[resp.accuracy]
+        : "Select 1–5 stars (1 = wrong, 3 = nuance off, 5 = accurate)";
+
+      noteInput.value = resp.note || "";
+
+      prevBtn.disabled = idx === 0;
+      const bothSet = Boolean(resp.natural && resp.accuracy);
+      nextBtn.disabled = !bothSet;
+      nextBtn.textContent = idx === total - 1 ? "Finish & View Results →" : "Next →";
+
+      if (!resp.natural) {
+        natBlock.classList.add("active-focus");
+        accBlock.classList.remove("active-focus");
+      } else if (!resp.accuracy) {
+        natBlock.classList.remove("active-focus");
+        accBlock.classList.add("active-focus");
+      } else {
+        natBlock.classList.remove("active-focus");
+        accBlock.classList.remove("active-focus");
+      }
+    }
+
+    function renderEndScreen() {
+      overallCommentInput.value = state.overallComment || "";
+      resultsOutput.value = buildResultsText(state.order, state.responses, state.overallComment);
+      copyStatus.textContent = "";
+    }
+
+    toggleWordBtn.addEventListener("click", () => {
+      state.showTargetWord = !state.showTargetWord;
+      saveState();
+      updateTargetWordVisibility();
+    });
+
+    toggleThemeBtn.addEventListener("click", () => {
+      const current = document.documentElement.getAttribute("data-theme");
+      const next = current === "dark" ? "light" : "dark";
+      document.documentElement.setAttribute("data-theme", next);
+      try {
+        localStorage.setItem("jp_eval_theme", next);
+      } catch (e) {}
+    });
+
+    startBtn.addEventListener("click", () => {
+      if (state.completed) {
+        showScreen("end");
+        renderEndScreen();
+      } else {
+        showScreen("eval");
+        renderCurrentItem();
+      }
+    });
+
+    resetProgressBtn.addEventListener("click", () => {
+      if (confirm("Clear saved progress and restart from sentence 1?")) {
+        initNewSession();
+        resetProgressBtn.classList.add("hidden");
+        startBtn.textContent = "Start Evaluation (40 sentences)";
+      }
+    });
+
+    noteInput.addEventListener("input", () => {
+      const id = state.order[state.currentIndex];
+      if (!state.responses[id]) {
+        state.responses[id] = { natural: null, accuracy: null, note: "" };
+      }
+      state.responses[id].note = noteInput.value;
+      saveState();
+    });
+
+    prevBtn.addEventListener("click", () => {
+      if (state.currentIndex > 0) {
+        state.currentIndex--;
+        saveState();
+        renderCurrentItem();
+      }
+    });
+
+    nextBtn.addEventListener("click", () => {
+      const id = state.order[state.currentIndex];
+      const resp = state.responses[id];
+      if (!resp || !resp.natural || !resp.accuracy) return;
+
+      if (state.currentIndex < state.order.length - 1) {
+        state.currentIndex++;
+        saveState();
+        renderCurrentItem();
+      } else {
+        state.completed = true;
+        saveState();
+        showScreen("end");
+        renderEndScreen();
+      }
+    });
+
+    overallCommentInput.addEventListener("input", () => {
+      state.overallComment = overallCommentInput.value;
+      saveState();
+      resultsOutput.value = buildResultsText(state.order, state.responses, state.overallComment);
+    });
+
+    backToReviewBtn.addEventListener("click", () => {
+      state.completed = false;
+      saveState();
+      showScreen("eval");
+      renderCurrentItem();
+    });
+
+    copyBtn.addEventListener("click", async () => {
+      const text = resultsOutput.value;
+      resultsOutput.focus();
+      resultsOutput.select();
+
+      let copied = false;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        try {
+          await navigator.clipboard.writeText(text);
+          copied = true;
+        } catch (e) {
+          copied = false;
+        }
+      }
+
+      if (!copied) {
+        try {
+          copied = document.execCommand("copy");
+        } catch (e) {
+          copied = false;
+        }
+      }
+
+      if (copied) {
+        copyStatus.textContent = "Copied to clipboard! Paste it into a message.";
+      } else {
+        copyStatus.textContent = "Select the box below and press Ctrl+C / Cmd+C to copy.";
+      }
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (evalScreen.classList.contains("hidden")) return;
+      if (document.activeElement === noteInput) return;
+
+      if (["1", "2", "3", "4", "5"].includes(e.key)) {
+        e.preventDefault();
+        const val = Number(e.key);
+        const id = state.order[state.currentIndex];
+        const resp = state.responses[id] || { natural: null, accuracy: null, note: "" };
+
+        if (!resp.natural) {
+          setRating("natural", val);
+        } else if (!resp.accuracy) {
+          setRating("accuracy", val);
+        } else {
+          if (accBlock.classList.contains("active-focus")) {
+            setRating("accuracy", val);
+          } else {
+            setRating("natural", val);
+          }
+        }
+      } else if (e.key === "Enter") {
+        if (!nextBtn.disabled) {
+          e.preventDefault();
+          nextBtn.click();
+        }
+      }
+    });
+
+    (function init() {
+      let savedTheme = null;
+      try {
+        savedTheme = localStorage.getItem("jp_eval_theme");
+      } catch (e) {}
+      if (savedTheme === "dark" || (!savedTheme && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches)) {
+        document.documentElement.setAttribute("data-theme", "dark");
+      }
+
+      const errors = runSelfTest(SENTENCE_DATA);
+      if (errors.length > 0) {
+        selfTestBanner.textContent = "Data validation warning: " + errors.join(" ");
+        selfTestBanner.classList.remove("hidden");
+      }
+
+      buildStarButtons(natStars, "natural");
+      buildStarButtons(accStars, "accuracy");
+
+      const hasSaved = loadState();
+      if (!hasSaved) {
+        initNewSession();
+      } else {
+        const answeredCount = Object.values(state.responses).filter(r => r && r.natural && r.accuracy).length;
+        if (answeredCount > 0 || state.completed) {
+          resetProgressBtn.classList.remove("hidden");
+          startBtn.textContent = state.completed
+            ? "View Completed Results"
+            : `Resume Evaluation (${answeredCount} / 40 rated)`;
+        }
+      }
+
+      updateTargetWordVisibility();
+      showScreen("intro");
+    })();
+  </script>
+</body>
+</html>
